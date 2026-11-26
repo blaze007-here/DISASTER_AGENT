@@ -159,10 +159,29 @@
             const plan = state.emergency_plan;
             const shelterBox = document.getElementById("uiShelterBox");
             if (plan.action_required && plan.shelters.length > 0) {
+                const shelterHtml = plan.shelters.map((s, i) => `
+                    <div class="mb-3 pb-2 border-b border-slate-800 last:border-0">
+                        <p class="text-white font-medium">${i + 1}. ${s.name}</p>
+                        <p class="text-xs text-slate-400">${s.address || ""}</p>
+                        <a href="${s.maps_url}" target="_blank" rel="noopener"
+                           class="text-xs text-sky-400 underline">Open route in Google Maps</a>
+                    </div>`).join("");
+
+                const routeHtml = (plan.routes && plan.routes.length > 0)
+                    ? `<p class="text-xs font-bold text-slate-400 uppercase tracking-wider mt-2 mb-1">Evacuation routes to ${plan.routes[0].destination}</p>` +
+                      plan.routes.map((r, i) => `
+                        <p class="text-xs text-slate-300">Route ${i + 1}: via ${r.via} &middot; ${r.distance} &middot; ${r.duration}</p>`).join("")
+                    : (plan.route_error ? `<p class="text-xs text-amber-400 mt-2">Routes unavailable: ${plan.route_error}</p>` : "");
+
+                shelterBox.innerHTML = `
+                    <p class="text-rose-400 font-bold mb-2">⚠️ Evacuation Recommended</p>
+                    ${shelterHtml}
+                    ${routeHtml}
+                `;
+            } else if (plan.action_required) {
                 shelterBox.innerHTML = `
                     <p class="text-rose-400 font-bold mb-1">⚠️ Evacuation Recommended</p>
-                    <p class="text-white font-medium">${plan.shelters[0].name}</p>
-                    <p class="text-xs text-slate-400">${plan.shelters[0].address}</p>
+                    <p class="text-xs text-amber-400">${plan.reason}</p>
                 `;
             } else {
                 shelterBox.innerHTML = `<p class="text-emerald-400 font-medium">✅ Safe. No immediate shelter required.</p>`;

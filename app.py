@@ -29,8 +29,16 @@ def load_local_env_file() -> None:
 
 load_local_env_file()
 
+def clean_maps_key(value: str) -> str:
+    # If someone pastes a full Maps script URL, pull out just the key part.
+    value = value.strip()
+    if "key=" in value:
+        value = value.split("key=", 1)[1].split("&", 1)[0]
+    return value.strip()
+
+
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "").strip()
-GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+GOOGLE_MAPS_API_KEY = clean_maps_key(os.getenv("GOOGLE_MAPS_API_KEY", ""))
 EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS", "").strip()
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "").strip()
 
@@ -213,20 +221,72 @@ def assess_risk(weather_report: dict, country: Optional[str] = None) -> dict:
         "explanation": f"Combined risk score {total_score}/100 ({risk_level}). Hazards: {risk_type}."
     }
 
-def find_nearby_shelters(latitude: float, longitude: float) -> list[dict]:
-    params = {"location": f"{latitude},{longitude}", "radius": SHELTER_SEARCH_RADIUS_M, "keyword": SHELTER_KEYWORDS, "key": GOOGLE_MAPS_API_KEY}
+def maps_dir_url(latitude: float, longitude: float, dest_lat: float, dest_lng: float) -> str:
+    # Opens Google Maps turn-by-turn directions. Needs no API key.
+    return (
+        "https://www.google.com/maps/dir/?api=1"
+        f"&origin={latitude},{longitude}&destination={dest_lat},{dest_lng}&travelmode=driving"
+    )
+
+
+def find_nearby_shelters(latitude: float, longitude: float, limit: int = 5) -> list[dict]:
+    if not GOOGLE_MAPS_API_KEY:
+        raise RuntimeError("GOOGLE_MAPS_API_KEY is not set")
+
+    params = {
+        "location": f"{latitude},{longitude}",
+        "radius": SHELTER_SEARCH_RADIUS_M,
+        "keyword": SHELTER_KEYWORDS,
+        "key": GOOGLE_MAPS_API_KEY,
+    }
     resp = requests.get(PLACES_URL, params=params, timeout=10)
     data = resp.json()
+
+    status = data.get("status")
+    if status not in {"OK", "ZERO_RESULTS"}:
+        raise RuntimeError(f"Places API {status}: {data.get('error_message', 'no details')}")
+
     shelters = []
-    for place in data.get("results", [])[:3]:
+    for place in data.get("results", [])[:limit]:
         loc = place.get("geometry", {}).get("location", {})
+        if loc.get("lat") is None or loc.get("lng") is None:
+            continue
         shelters.append({
             "name": place.get("name"),
             "address": place.get("vicinity"),
             "latitude": loc.get("lat"),
-            "longitude": loc.get("lng")
+            "longitude": loc.get("lng"),
+            "maps_url": maps_dir_url(latitude, longitude, loc["lat"], loc["lng"]),
         })
     return shelters
+
+
+def get_evacuation_routes(latitude: float, longitude: float, shelter: dict, limit: int = 3) -> list[dict]:
+    params = {
+        "origin": f"{latitude},{longitude}",
+        "destination": f"{shelter['latitude']},{shelter['longitude']}",
+        "mode": "driving",
+        "alternatives": "true",
+        "departure_time": "now",
+        "key": GOOGLE_MAPS_API_KEY,
+    }
+    resp = requests.get(DIRECTIONS_URL, params=params, timeout=10)
+    data = resp.json()
+    if data.get("status") != "OK":
+        raise RuntimeError(f"Directions API {data.get('status')}: {data.get('error_message', 'no details')}")
+
+    routes = []
+    for route in data.get("routes", [])[:limit]:
+        leg = route["legs"][0]
+        eta = leg.get("duration_in_traffic", leg["duration"])
+        routes.append({
+            "via": route.get("summary") or "unnamed road",
+            "distance": leg["distance"]["text"],
+            "duration": eta["text"],
+            "duration_s": eta["value"],
+            "destination": shelter.get("name"),
+        })
+    return sorted(routes, key=lambda r: r["duration_s"])
 
 def build_emergency_plan(latitude: float, longitude: float, risk_report: dict) -> dict:
     risk_level = str(risk_report.get("risk_level", "low")).lower()
@@ -239,18 +299,31 @@ def build_emergency_plan(latitude: float, longitude: float, risk_report: dict) -
     steps.extend(DEFAULT_PRECAUTIONARY_STEPS)
 
     if risk_level not in RISK_LEVELS_REQUIRING_PLAN:
-        return {"action_required": False, "reason": "Risk level is low. Stay alert.", "shelters": [], "precautionary_steps": steps}
+        return {"action_required": False, "reason": "Risk level is low. Stay alert.", "shelters": [], "routes": [], "precautionary_steps": steps}
 
     try:
         shelters = find_nearby_shelters(latitude, longitude)
-        return {
-            "action_required": True,
-            "reason": f"Risk level '{risk_level}' requires immediate action.",
-            "shelters": shelters,
-            "precautionary_steps": steps
-        }
     except Exception as e:
-        return {"action_required": True, "reason": f"Action needed but shelter lookup failed: {e}", "shelters": [], "precautionary_steps": steps}
+        return {"action_required": True, "reason": f"Action needed but shelter lookup failed: {e}", "shelters": [], "routes": [], "precautionary_steps": steps}
+
+    routes = []
+    route_error = None
+    if shelters:
+        try:
+            routes = get_evacuation_routes(latitude, longitude, shelters[0])
+        except Exception as e:
+            route_error = str(e)
+
+    plan = {
+        "action_required": True,
+        "reason": f"Risk level '{risk_level}' requires immediate action.",
+        "shelters": shelters,
+        "routes": routes,
+        "precautionary_steps": steps,
+    }
+    if route_error:
+        plan["route_error"] = route_error
+    return plan
 
 def build_alert_message(state: DisasterAgentState) -> str:
     plan = state["emergency_plan"]
@@ -258,7 +331,15 @@ def build_alert_message(state: DisasterAgentState) -> str:
         return "Weather Update\n\nCurrent conditions are safe.\nNo evacuation is required."
     lines = ["EMERGENCY WEATHER ALERT", "", plan.get("reason"), ""]
     if plan.get("shelters"):
-        lines += ["Nearest Shelter Found:", plan["shelters"][0]["name"], plan["shelters"][0]["address"], ""]
+        nearest = plan["shelters"][0]
+        lines += ["Nearest Shelter Found:", nearest["name"], nearest["address"]]
+        if nearest.get("maps_url"):
+            lines.append(f"Directions: {nearest['maps_url']}")
+        lines.append("")
+    if plan.get("routes"):
+        lines.append("Suggested Evacuation Routes:")
+        lines += [f"- Route {i + 1}: via {r['via']}, {r['distance']}, about {r['duration']}" for i, r in enumerate(plan["routes"])]
+        lines.append("")
     if plan.get("precautionary_steps"):
         lines.append("Precautionary Steps:")
         lines += [f"- {step}" for step in plan["precautionary_steps"]]
