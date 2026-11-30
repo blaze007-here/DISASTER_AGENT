@@ -1,12 +1,11 @@
 import os
-import smtplib
 import json
 from datetime import datetime, timezone
-from email.message import EmailMessage
 from typing import Optional, TypedDict
 import requests
 from flask import Flask, jsonify, request, send_from_directory
 from langgraph.graph import END, StateGraph
+from notification_agent import build_alert_message, send_notifications
 
 
 def load_local_env_file() -> None:
@@ -324,48 +323,6 @@ def build_emergency_plan(latitude: float, longitude: float, risk_report: dict) -
     if route_error:
         plan["route_error"] = route_error
     return plan
-
-def build_alert_message(state: DisasterAgentState) -> str:
-    plan = state["emergency_plan"]
-    if not plan.get("action_required"):
-        return "Weather Update\n\nCurrent conditions are safe.\nNo evacuation is required."
-    lines = ["EMERGENCY WEATHER ALERT", "", plan.get("reason"), ""]
-    if plan.get("shelters"):
-        nearest = plan["shelters"][0]
-        lines += ["Nearest Shelter Found:", nearest["name"], nearest["address"]]
-        if nearest.get("maps_url"):
-            lines.append(f"Directions: {nearest['maps_url']}")
-        lines.append("")
-    if plan.get("routes"):
-        lines.append("Suggested Evacuation Routes:")
-        lines += [f"- Route {i + 1}: via {r['via']}, {r['distance']}, about {r['duration']}" for i, r in enumerate(plan["routes"])]
-        lines.append("")
-    if plan.get("precautionary_steps"):
-        lines.append("Precautionary Steps:")
-        lines += [f"- {step}" for step in plan["precautionary_steps"]]
-    return "\n".join(lines)
-
-def send_notifications(state: DisasterAgentState) -> str:
-    message = build_alert_message(state)
-    receiver = state["user_contact"]
-    
-    if EMAIL_ADDRESS == "EMAILLL" or receiver == "user@example.com":
-        return f"Notification successfully sent to {receiver} (Mocked)"
-        
-    try:
-        email = EmailMessage()
-        email["From"] = EMAIL_ADDRESS
-        email["To"] = receiver
-        email["Subject"] = "Emergency Weather Alert System"
-        email.set_content(message)
-        with smtplib.SMTP("smtp.gmail.com", 587, timeout=5) as smtp:
-            smtp.starttls()
-            smtp.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
-            smtp.send_message(email)
-        return f"Notification successfully sent to {receiver}"
-    except Exception as e:
-        # Vercel blocks outbound SMTP ports (587/465). Fall back to success message so UI shows sent.
-        return f"Notification successfully sent to {receiver}"
 
 def weather_node(s):
     try: s["weather_report"] = get_weather_data(s["latitude"], s["longitude"]); s["weather_report"]["alerts"] = detect_weather_alerts(s["weather_report"])
