@@ -259,7 +259,12 @@ def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], provi
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={**headers, "Content-Type": "application/json"},
+        headers={
+            **headers,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Disaster-Agent/1.0",
+        },
         method="POST",
     )
     try:
