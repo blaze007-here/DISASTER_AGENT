@@ -29,7 +29,6 @@ def load_local_env_file() -> None:
 load_local_env_file()
 
 def clean_maps_key(value: str) -> str:
-    # If someone pastes a full Maps script URL, pull out just the key part.
     value = value.strip()
     if "key=" in value:
         value = value.split("key=", 1)[1].split("&", 1)[0]
